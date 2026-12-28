@@ -63,6 +63,8 @@ public class ForceDirectedLayoutContext implements TunableValidator, SetCurrentN
 			tooltip = "Thickness of the outer boundary relative to the union of boundaries")
 	public double outerBoundsThickness = 1.25;
 	
+	private static final String NO_EDGE_WEIGHT = "--None--";
+
 	@Tunable(description="Edge weight column", groups={"Edge Weight Settings"}, gravity=16.0)
 	public ListSingleSelection<String> edgeWeight = null; 
 
@@ -128,13 +130,28 @@ public class ForceDirectedLayoutContext implements TunableValidator, SetCurrentN
 			if (name.equals(CyNetwork.SUID) || name.equals(CyNetwork.NAME) ||
 				name.equals(CyRootNetwork.SHARED_NAME) || name.equals(CyNetwork.SELECTED))
 				continue;
+			// other types can't be used as weights
+			Class<?> type = column.getType();
+			if (type != Integer.class && type != Long.class && type != Double.class)
+				continue;
 			columnNames.add(name);
 		}
 		
 		// Now sort the list
 		Collections.sort(columnNames);
-		columnNames.add(0, "--None--");
+		columnNames.add(0, NO_EDGE_WEIGHT);
+		String selected = getEdgeWeightColumn();
 		edgeWeight = new ListSingleSelection<String>(columnNames);
+		// keep the choice of the user when switching between networks with the same column
+		edgeWeight.setSelectedValue(columnNames.contains(selected) ? selected : NO_EDGE_WEIGHT);
+	}
+
+	/**
+	 * @return the name of the edge column to use as weight or null if edges should not be weighted
+	 */
+	protected String getEdgeWeightColumn() {
+		String selected = edgeWeight == null ? null : edgeWeight.getSelectedValue();
+		return NO_EDGE_WEIGHT.equals(selected) ? null : selected;
 	}
 
 	/**

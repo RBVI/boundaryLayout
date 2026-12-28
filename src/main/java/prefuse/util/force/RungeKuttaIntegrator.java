@@ -122,6 +122,15 @@ public class RungeKuttaIntegrator implements Integrator {
             }
             item.velocity[0] += vx;
             item.velocity[1] += vy;
+
+            // never let an invalid location spread to the other items
+            if ( !Float.isFinite(item.location[0]) || !Float.isFinite(item.location[1])
+                    || !Float.isFinite(item.velocity[0]) || !Float.isFinite(item.velocity[1]) ) {
+                item.location[0] = p[0];
+                item.location[1] = p[1];
+                item.velocity[0] = 0f;
+                item.velocity[1] = 0f;
+            }
         }
     }
 

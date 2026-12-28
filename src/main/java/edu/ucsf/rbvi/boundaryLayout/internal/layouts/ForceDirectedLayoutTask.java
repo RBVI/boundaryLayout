@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 
 import  java.awt.geom.Point2D;
@@ -16,6 +17,8 @@ import org.cytoscape.model.CyEdge;
 import org.cytoscape.model.CyNode;
 import org.cytoscape.service.util.CyServiceRegistrar;
 import org.cytoscape.view.layout.AbstractLayoutTask;
+import org.cytoscape.view.layout.EdgeWeighter;
+import org.cytoscape.view.layout.LayoutEdge;
 
 import org.cytoscape.view.model.CyNetworkView;
 import org.cytoscape.view.model.View;
@@ -51,6 +54,16 @@ public class ForceDirectedLayoutTask extends AbstractLayoutTask {
 	final CyNetworkView netView;
 	private Map<Object, BoundaryAnnotation> boundaries;
 	private static final String OUTER_UNION_KEY = "Default Outer Boundary";
+
+	/** Number of random locations tried when looking for a free location in a boundary */
+	private static final int MAX_LOCATION_TRIES = 200;
+	/** Distance kept from the border when a node is moved back into its boundary */
+	private static final double BORDER_GAP = 1.;
+
+	/** Normalized edge weight for which the default spring length is used */
+	private static final double MEDIUM_WEIGHT = 0.5;
+
+	private final Random random = new Random();
 
 	private Rectangle2D unionOfBoundaries;
 
@@ -112,7 +125,7 @@ public class ForceDirectedLayoutTask extends AbstractLayoutTask {
 			context.gravConst *= -1;
 
 		//initialize simulation and add the various forces
-		ForceSimulator m_fsim = new ForceSimulator();
+		ForceSimulator m_fsim = new ForceSimulator(integrator.getNewIntegrator());
 		m_fsim.speedLimit = context.speedLimit;
 		m_fsim.addForce(new SpringForce());
 		forceItems.clear();
@@ -135,9 +148,13 @@ public class ForceDirectedLayoutTask extends AbstractLayoutTask {
 
 			fitem.mass = (float) context.defaultNodeMass;
 
-			Object group = null;
-			if(chosenCategory != null)
-				group = netView.getModel().getRow(nodeView.getModel()).getRaw(chosenCategory);
+			// boundaries are identified by name, so other column types have to be converted
+			String group = null;
+			if(chosenCategory != null) {
+				Object value = netView.getModel().getRow(nodeView.getModel()).getRaw(chosenCategory);
+				if(value != null)
+					group = value.toString();
+			}
 
 			double width = nodeView.getVisualProperty(BasicVisualLexicon.NODE_WIDTH);
 			double height = nodeView.getVisualProperty(BasicVisualLexicon.NODE_HEIGHT);
@@ -154,6 +171,7 @@ public class ForceDirectedLayoutTask extends AbstractLayoutTask {
 					fitem.location[0] = (float) unionOfBoundaries.getCenterX();
 					fitem.location[1] = (float) unionOfBoundaries.getCenterY();
 				}
+				moveToRandomLocation(getBoundary(fitem), fitem);
 			} else {
 				fitem.location[0] = 0f;
 				fitem.location[1] = 0f;
@@ -164,16 +182,7 @@ public class ForceDirectedLayoutTask extends AbstractLayoutTask {
 
 
 		//initialize edges
-		for (View<CyEdge> edgeView : edgeViewList) {
-			CyEdge edge = edgeView.getModel();
-			CyNode n1 = edge.getSource();
-			ForceItem f1 = forceItems.get(n1); 
-			CyNode n2 = edge.getTarget();
-			ForceItem f2 = forceItems.get(n2); 
-			if ( f1 == null || f2 == null )
-				continue;
-			m_fsim.addSpring(f1, f2, (float) context.defaultSpringCoefficient, (float) context.defaultSpringLength); 
-		}
+		addSprings(m_fsim);
 
 		final int checkCenter = (context.numIterations / 25) + 1;
 		// perform layout and check center at intervals
@@ -217,9 +226,81 @@ public class ForceDirectedLayoutTask extends AbstractLayoutTask {
 		}
 		checkCenter(m_fsim);
 
+		if(context.avoidOverlap && !cancelled)
+			removeOverlaps();
+
 		if(boundaries.containsKey(OUTER_UNION_KEY)) 
 			boundaries.remove(OUTER_UNION_KEY);
 		updateNodeViews();
+	}
+
+	/** Private method
+	 * Add a spring for every edge between two nodes which are being laid out. If the user chose an edge weight
+	 * column, then edges with weights outside of the cutoffs are ignored and the others get a spring length
+	 * depending on their weight.
+	 */
+	private void addSprings(ForceSimulator m_fsim) {
+		String weightColumn = context.getEdgeWeightColumn();
+		if(weightColumn != null && netView.getModel().getDefaultEdgeTable().getColumn(weightColumn) == null)
+			weightColumn = null;
+		EdgeWeighter weighter = weightColumn == null ? null : context.edgeWeighter;
+
+		List<LayoutEdge> layoutEdges = new ArrayList<>();
+		if(weighter != null) {
+			weighter.reset();
+			weighter.setWeightAttribute(weightColumn);
+		}
+		double minWeight = Double.MAX_VALUE, maxWeight = -Double.MAX_VALUE;
+		for(View<CyEdge> edgeView : edgeViewList) {
+			CyEdge edge = edgeView.getModel();
+			if(!forceItems.containsKey(edge.getSource()) || !forceItems.containsKey(edge.getTarget()))
+				continue;
+			LayoutEdge layoutEdge = new LayoutEdge(edge, netView.getModel().getRow(edge));
+			if(weighter != null) {
+				weighter.setWeight(layoutEdge);
+				minWeight = Math.min(minWeight, layoutEdge.getWeight());
+				maxWeight = Math.max(maxWeight, layoutEdge.getWeight());
+			}
+			layoutEdges.add(layoutEdge);
+		}
+
+		// the weighter does not normalize weights which are all the same, and they make no difference anyway
+		boolean useWeights = weighter != null && minWeight != maxWeight;
+		for(LayoutEdge layoutEdge : layoutEdges) {
+			double length = context.defaultSpringLength;
+			if(useWeights) {
+				if(!weighter.normalizeWeight(layoutEdge))
+					continue;
+				length = getSpringLength(layoutEdge.getWeight());
+			}
+			m_fsim.addSpring(forceItems.get(layoutEdge.getEdge().getSource()), forceItems.get(layoutEdge.getEdge().getTarget()), 
+					(float) context.defaultSpringCoefficient, (float) length);
+		}
+	}
+
+	/** Private method
+	 * @param weight is a normalized weight between 0.1 and 0.9
+	 * @return the spring length, which is shorter for higher weights. The default length is used for a weight 
+	 * of 0.5 and for weights which can't be used, for example the logarithm of a negative number
+	 */
+	private double getSpringLength(double weight) {
+		if(Double.isNaN(weight) || Double.isInfinite(weight) || weight <= 0.)
+			return context.defaultSpringLength;
+		return context.defaultSpringLength * MEDIUM_WEIGHT / weight;
+	}
+
+	/** Private method
+	 * Move overlapping nodes apart while keeping them in their boundaries
+	 */
+	private void removeOverlaps() {
+		// not a lambda, since the bundle plugin used by this project can't process them
+		OverlapRemover.Constraint constraint = new OverlapRemover.Constraint() {
+			@Override
+			public boolean constrain(ForceItem item, double[] loc) {
+				return ForceDirectedLayoutTask.this.constrain(item, loc);
+			}
+		};
+		new OverlapRemover(new ArrayList<>(forceItems.values()), constraint).run();
 	}
 
 	/** Private method
@@ -251,11 +332,7 @@ public class ForceDirectedLayoutTask extends AbstractLayoutTask {
 				ForceItem nextItem = (ForceItem) itemsIterator.next();
 				Rectangle2D bbox = new Rectangle2D.Double((double) nextItem.location[0], (double) nextItem.location[1], 
 						nextItem.dimensions[0], nextItem.dimensions[1]);
-				BoundaryAnnotation nextBoundary;
-				if(boundaries.containsKey(nextItem.category))
-					nextBoundary = boundaries.get(nextItem.category);
-				else
-					nextBoundary = boundaries.get(OUTER_UNION_KEY);
+				BoundaryAnnotation nextBoundary = getBoundary(nextItem);
 
 				int moveDir = RectangularWallForce.IN_PROJECTION;
 				if(!contains(nextBoundary, bbox, moveDir)) {
@@ -275,12 +352,96 @@ public class ForceDirectedLayoutTask extends AbstractLayoutTask {
 							intersectingBoundary.newProjection(moveDir);
 						}
 					}
-					moveDir = RectangularWallForce.IN_PROJECTION;
-					if(!contains(nextBoundary, bbox, moveDir)) 
-						updateItemInfo(nextItem, nextBoundary.getRandomNodeInit(), bbox);
+					if(!isAllowed(nextBoundary, bbox)) 
+						moveToRandomLocation(nextBoundary, nextItem);
 				} 
 			}
 		}
+	}
+
+	/** Private method
+	 * @return the boundary @param item belongs to, which is the outer boundary if there is none for its 
+	 * category. null is returned if there are no boundaries
+	 */
+	private BoundaryAnnotation getBoundary(ForceItem item) {
+		BoundaryAnnotation boundary = boundaries.get(item.category);
+		return boundary != null ? boundary : boundaries.get(OUTER_UNION_KEY);
+	}
+
+	/** Private method
+	 * @return true iff a node with the bounds @param bbox is within @param boundary and outside of all 
+	 * the boundaries intersecting it
+	 */
+	private boolean isAllowed(BoundaryAnnotation boundary, Rectangle2D bbox) {
+		if(!contains(boundary, bbox, RectangularWallForce.IN_PROJECTION))
+			return false;
+		if(boundary.hasIntersections())
+			for(BoundaryAnnotation intersectingBoundary : boundary.getIntersections())
+				if(contains(intersectingBoundary, bbox, RectangularWallForce.OUT_PROJECTION))
+					return false;
+		return true;
+	}
+
+	/** Private method
+	 * Move @param item to a random location of @param boundary which is not in an intersecting boundary. 
+	 * If none is found, then any location inside of the boundary is used so nodes are not stacked.
+	 */
+	private void moveToRandomLocation(BoundaryAnnotation boundary, ForceItem item) {
+		Rectangle2D shapeBox = boundary.getBoundingBox();
+		double rangeX = Math.max(0., shapeBox.getWidth() - item.dimensions[0]);
+		double rangeY = Math.max(0., shapeBox.getHeight() - item.dimensions[1]);
+		Rectangle2D bbox = new Rectangle2D.Double();
+		Point2D inside = null;
+		for(int i = 0; i < MAX_LOCATION_TRIES; i++) {
+			Point2D loc = new Point2D.Double(shapeBox.getCenterX() + (random.nextDouble() - 0.5) * rangeX,
+					shapeBox.getCenterY() + (random.nextDouble() - 0.5) * rangeY);
+			bbox.setRect(loc.getX(), loc.getY(), item.dimensions[0], item.dimensions[1]);
+			if(isAllowed(boundary, bbox)) {
+				updateItemInfo(item, loc, bbox);
+				return;
+			}
+			if(inside == null && contains(boundary, bbox, RectangularWallForce.IN_PROJECTION))
+				inside = loc;
+		}
+		if(inside == null)
+			inside = new Point2D.Double(shapeBox.getCenterX(), shapeBox.getCenterY());
+		updateItemInfo(item, inside, bbox);
+	}
+
+	/** Private method
+	 * Used while removing overlaps, see {@link OverlapRemover.Constraint}. Moves @param loc back into the 
+	 * boundary of @param item and out of the boundaries intersecting it.
+	 */
+	private boolean constrain(ForceItem item, double[] loc) {
+		BoundaryAnnotation boundary = getBoundary(item);
+		if(boundary == null)
+			return true;
+
+		Rectangle2D bbox = new Rectangle2D.Double(loc[0], loc[1], item.dimensions[0], item.dimensions[1]);
+		if(!contains(boundary, bbox, RectangularWallForce.IN_PROJECTION)) {
+			if(boundary.getShapeType().equals("Ellipse")) {
+				Point2D nearest = getNearestPoint(boundary, bbox, RectangularWallForce.IN_PROJECTION);
+				loc[0] = nearest.getX();
+				loc[1] = nearest.getY();
+			} else {
+				Rectangle2D shapeBox = boundary.getBoundingBox();
+				loc[0] = clamp(loc[0], shapeBox.getCenterX(), (shapeBox.getWidth() - item.dimensions[0]) / 2. - BORDER_GAP);
+				loc[1] = clamp(loc[1], shapeBox.getCenterY(), (shapeBox.getHeight() - item.dimensions[1]) / 2. - BORDER_GAP);
+			}
+			bbox.setRect(loc[0], loc[1], item.dimensions[0], item.dimensions[1]);
+		}
+		if(isAllowed(boundary, bbox))
+			return true;
+
+		// if the node could not be kept out of the intersecting boundaries, then at least allow it to move within its own
+		Rectangle2D current = new Rectangle2D.Double(item.location[0], item.location[1], item.dimensions[0], item.dimensions[1]);
+		return !isAllowed(boundary, current) && contains(boundary, bbox, RectangularWallForce.IN_PROJECTION);
+	}
+
+	private static double clamp(double value, double center, double range) {
+		if(range <= 0.)
+			return center;
+		return Math.max(center - range, Math.min(center + range, value));
 	}
 
 	/** Private method

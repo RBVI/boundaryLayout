@@ -16,9 +16,12 @@ public abstract class BoundaryWallForce extends AbstractForce {
 	public static final int IN_PROJECTION = 1;
 	public static final int OUT_PROJECTION = -1;
 	private static final double DEFAULT_SCALEFACTOR = 2.5;
+	/** The wall is never scaled to more than this many times its initial strength */
+	private static final float MAX_SCALE = 100f;
 
 	private boolean variableStrength;
 	private float scaleFactor;
+	private final float maxStrength;
 
 	protected Point2D center;
 	protected Point2D dimensions;
@@ -37,6 +40,7 @@ public abstract class BoundaryWallForce extends AbstractForce {
 		params = new float[] { gravConst, gravConst };
 		this.variableStrength = variableWall;
 		this.scaleFactor = (float) scaleFactor;
+		this.maxStrength = Math.abs(gravConst) * MAX_SCALE;
 	}
 
 	public BoundaryWallForce(Point2D center, Point2D dimensions, float gravConst, boolean variableWall) {
@@ -75,15 +79,21 @@ public abstract class BoundaryWallForce extends AbstractForce {
 
 	/** 
 	 * This method scales the strength of the wall force in the direction of @param dir, 
-	 * only if variableStrength is true
+	 * only if variableStrength is true. The strength is limited, since otherwise it grows exponentially
+	 * with the number of projections until the forces overflow
 	 */
 	public void scaleStrength(int dir) {
 		if(this.variableStrength) {
 			if(dir == IN_PROJECTION) 
-				params[IN_GRAVITATIONAL_CONST] *= scaleFactor;
+				scaleParam(IN_GRAVITATIONAL_CONST);
 			else if(dir == OUT_PROJECTION) 
-				params[OUT_GRAVITATIONAL_CONST] *= scaleFactor;
+				scaleParam(OUT_GRAVITATIONAL_CONST);
 		}
+	}
+
+	private void scaleParam(int param) {
+		float scaled = params[param] * scaleFactor;
+		params[param] = Math.max(-maxStrength, Math.min(maxStrength, scaled));
 	}
 
 	/**

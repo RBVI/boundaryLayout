@@ -23,6 +23,12 @@ public class EulerIntegrator implements Integrator {
             item.location[0] += timestep * item.velocity[0];
             item.location[1] += timestep * item.velocity[1];
             float coeff = timestep / item.mass;
+            // never let an invalid force spread to the other items
+            if ( !Float.isFinite(item.force[0]) || !Float.isFinite(item.force[1]) ) {
+                item.velocity[0] = 0f;
+                item.velocity[1] = 0f;
+                continue;
+            }
             item.velocity[0] += coeff * item.force[0];
             item.velocity[1] += coeff * item.force[1];
             float vx = item.velocity[0];

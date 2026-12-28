@@ -28,7 +28,8 @@ public class ForceDirectedLayout extends AbstractLayoutAlgorithm {
 	static final String ALGORITHM_DISPLAY_NAME = "Boundary Layout";
 	final CyServiceRegistrar registrar;
 
-	private Integrators integrator = Integrators.RUNGEKUTTA;
+	// a lot faster than Runge-Kutta, which calculates all forces four times per iteration, for similar layouts
+	private Integrators integrator = Integrators.EULER;
 
 	public enum Integrators {
 		RUNGEKUTTA("Runge-Kutta"), EULER("Euler");

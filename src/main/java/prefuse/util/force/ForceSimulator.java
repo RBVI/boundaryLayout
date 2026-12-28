@@ -2,6 +2,8 @@ package prefuse.util.force;
 
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.function.IntConsumer;
+import java.util.stream.IntStream;
 
 /**
  * Manages a simulation of physical forces acting on bodies. To create a
@@ -16,6 +18,9 @@ public class ForceSimulator {
 	private ArrayList springs;
 	private Force[] iforces;
 	private Force[] sforces;
+	/** Item forces are calculated in parallel if there are at least this many items */
+	private static final int PARALLEL_THRESHOLD = 200;
+
 	private int iflen, sflen;
 	private Integrator integrator;
 	public float speedLimit = 0.001f;
@@ -211,13 +216,19 @@ public class ForceSimulator {
 			iforces[i].init(this);
 		for ( int i = 0; i < sflen; i++ )
 			sforces[i].init(this);
-		Iterator itemIter = items.iterator();
-		while ( itemIter.hasNext() ) {
-			ForceItem item = (ForceItem)itemIter.next();
-			item.force[0] = 0.0f; item.force[1] = 0.0f;
-			for ( int i = 0; i < iflen; i++)
-				iforces[i].getForce(item);
-		}
+		// each item force only changes the item it is given, so items are independent of each other
+		IntStream range = IntStream.range(0, items.size());
+		if ( items.size() >= PARALLEL_THRESHOLD )
+			range = range.parallel();
+		// not a lambda, since the bundle plugin used by this project can't process them
+		range.forEach(new IntConsumer() {
+			public void accept(int index) {
+				ForceItem item = (ForceItem)items.get(index);
+				item.force[0] = 0.0f; item.force[1] = 0.0f;
+				for ( int i = 0; i < iflen; i++)
+					iforces[i].getForce(item);
+			}
+		});
 		Iterator springIter = springs.iterator();
 		while ( springIter.hasNext() ) {
 			Spring s = (Spring)springIter.next();
