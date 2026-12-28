@@ -293,7 +293,6 @@ public class ForceDirectedLayoutTask extends AbstractLayoutTask {
 	 * Move overlapping nodes apart while keeping them in their boundaries
 	 */
 	private void removeOverlaps() {
-		// not a lambda, since the bundle plugin used by this project can't process them
 		OverlapRemover.Constraint constraint = new OverlapRemover.Constraint() {
 			@Override
 			public boolean constrain(ForceItem item, double[] loc) {

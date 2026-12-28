@@ -220,7 +220,6 @@ public class ForceSimulator {
 		IntStream range = IntStream.range(0, items.size());
 		if ( items.size() >= PARALLEL_THRESHOLD )
 			range = range.parallel();
-		// not a lambda, since the bundle plugin used by this project can't process them
 		range.forEach(new IntConsumer() {
 			public void accept(int index) {
 				ForceItem item = (ForceItem)items.get(index);
